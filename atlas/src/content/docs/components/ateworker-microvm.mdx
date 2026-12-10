@@ -137,11 +137,30 @@ and atunnel's sockets share a single network namespace per actor (gVisor
 needs a second, gateway namespace because it claims every interface in its
 own). The guest gets the fixed actor address `169.254.17.2/30` with gateway
 `169.254.17.1`, outbound TCP is redirected to atunnel, DNS goes to the
-gateway relay, and ingress arrives through atunnel.
+gateway relay, and ingress arrives through atunnel. With the `ActorIPv6`
+preview gate on a worker with an IPv6 pod address, the guest also gets
+`fd00:169:254::2/126` for egress, while ingress, DNS, and wakeup probes stay
+on IPv4.
 
 Two MACs are fixed on purpose (the gateway's and the guest `eth0`'s), because
 a CH snapshot freezes the guest's ARP cache and interface config.
 Fixed MACs keep a restored guest's network valid on any pod.
+
+## Pod privileges and guest hardening
+
+The worker pod isn't privileged, but it runs as root. It drops every default
+capability and adds back `NET_ADMIN`, `SYS_ADMIN`, `SETUID`, `SETGID`,
+`DAC_OVERRIDE`, `FOWNER`, `CHOWN`, `SETFCAP`, `FSETID`, and `SETPCAP`, most of
+them for virtiofsd, with privilege escalation off and seccomp and AppArmor
+unconfined. It gets `/dev/kvm` from atelet's device plugin rather than by
+running privileged, and it gets no ServiceAccount token.
+
+An actor's container can run as uid 0 against a real guest kernel, so the
+guest is hardened as well. The worker applies containerd's default masked and
+read-only paths (so `/proc/sys` is read-only and a root entrypoint can't set
+sysctls), and volume mounts are `nodev`. Templates can't add capabilities
+such as `MKNOD`, `SYS_ADMIN`, or `SYS_RAWIO` that would act on the guest
+kernel and its devices.
 
 ## Why a micro-VM instead of gVisor?
 

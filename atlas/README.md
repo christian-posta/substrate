@@ -44,7 +44,7 @@ src/content/docs/
 
 ## Keeping it current
 
-The atlas describes upstream `main` as of commit `59a58a5fb` (2026-10-25).
+The atlas describes upstream `main` as of commit `2ca9b6e22` (2026-12-10).
 To resync, diff upstream since that commit, update the affected pages, and
 move this marker forward. Verify claims against the code and the checked-in
 install manifests rather than the prose docs alone, which can lag the code or

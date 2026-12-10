@@ -139,9 +139,10 @@ resolves it at the moment the request arrives. The client names the actor in the
 `ate-target-actor` header, and there are no per-actor DNS records, no sidecars in
 the actor, and no scheduler involved. The router asks `ate-api-server` where the
 actor lives (which resumes it if it's suspended) and then tunnels the request to
-`atunnel` in that worker pod. AgentGateway caches the assignment for a few
-seconds and parks requests while an actor resumes. Envoy, which is the install
-default, asks `ate-api-server` on every request. We walk through the full
+`atunnel` in that worker pod. Both routers park requests while an actor
+resumes. AgentGateway caches the assignment for a few seconds, while Envoy,
+the install default, asks `ate-api-server` on every request unless its
+preview ingress cache is on. We walk through the full
 sequence in [Request path](/flows/request-path/) and
 [Resume actor](/flows/resume-actor/).
 
@@ -160,8 +161,8 @@ egress side in detail.
 | **ate-controller** | Deployment | Reconciles `WorkerPool` into worker Deployments, resolves and protects `SandboxConfig`s, and runs the worker syncer that creates and retires worker records. |
 | **ate-idp-server** | Deployment | Publishes OIDC discovery and the JWKS for actor JWTs, so outside services can verify them. |
 | **atenet-router** | Deployment | Ingress gateway. Reads `ate-target-actor`, gets the assignment from ate-api-server, parks requests during resume, and tunnels to the worker's `atunnel`. Runs AgentGateway, or Envoy with `atenet` ext_proc and xDS. |
-| **atenet-egress** | Deployment | Egress gateway. Terminates `atunnel`'s CONNECT, identifies the actor, applies its egress policy, and injects credentials. |
-| **k8s-credential-provider** | Deployment (optional) | The bundled provider of secrets for egress credential injection, backed by Kubernetes Secrets. You can point the egress gateway at your own provider instead, or turn injection off. |
+| **atenet-egress** | Deployment | Egress gateway. Terminates `atunnel`'s CONNECT, identifies the actor, applies its egress policy, and injects credentials. You can install without it and point actors at your own gateway. |
+| **k8s-credential-provider** | Deployment (optional) | The bundled provider of secrets for egress credential injection, backed by Kubernetes Secrets. You can point the egress gateway at your own providers instead (each secret URI names the one that serves it), or turn injection off. |
 | **atelet** | DaemonSet | One per worker node. Takes Run/Checkpoint/Restore from ate-api-server, stages runtimes and images, drives the worker over a Unix socket, relays the worker's registration and crash reports, and moves snapshots through its `objectstore-plugin` sidecar. |
 | **Worker pods** | Deployment (from a `WorkerPool`) | Pre-started gVisor or micro-VM capacity. Each runs `ateworker-*` and `atunnel` and hosts many actor sandboxes. |
 | **objectstore-plugin** | Sidecar (atelet, ate-api-server) | Holds the object-storage credentials. Uploads and downloads snapshot files to GCS or S3. |
@@ -176,17 +177,16 @@ egress side in detail.
 | atelet `WorkerSupport` | Unix socket | gRPC from worker pods on the same node |
 | ateworker | Unix socket | gRPC - `/var/lib/ate/workers/{pod-uid}/worker.sock` |
 | atenet-router | 443 → 8443, 8444 | HTTPS, CONNECT over TLS |
-| atenet-router (AgentGateway only) | 80 → 8080, 8081 | Plaintext HTTP, CONNECT |
 | atenet-egress | 443 | mTLS CONNECT from `atunnel` |
 | atunnel | 8443 / 443 / 15001 | Ingress CONNECT / HTTPS / egress intercept |
 | ate-idp-server (`idp`) | 443 | HTTPS (OIDC discovery, JWKS) |
 | PostgreSQL | 5432 | TLS, client-certificate auth |
 
-:::caution[Ingress authentication differs by dataplane]
-With Envoy, the router requires client certificates on its TLS ports and only
-admits the SPIFFE IDs listed in `--ingress-allowed-spiffe-ids`. AgentGateway
-doesn't authenticate clients at all and also serves plaintext ports. See
-[Security & identity](/security/).
+:::caution[Ingress needs an allowlisted client certificate]
+On both dataplanes, the router requires a pod-identity client certificate and
+admits only the SPIFFE IDs listed in `--ingress-allowed-spiffe-ids`. The list
+has no default, so an install without it accepts no ingress traffic, and any
+listed client may reach any actor. See [Security & identity](/security/).
 :::
 
 ## Keeping kube-scheduler off the hot path

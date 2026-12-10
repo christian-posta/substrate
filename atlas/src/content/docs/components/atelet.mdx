@@ -13,8 +13,10 @@ those decisions and reports back what only the node can see.
 atelet works the same way whichever worker a pod runs (`ateworker-gvisor` or
 `ateworker-microvm`), since it drives both over the same Unix-socket gRPC
 contract. It also runs with low privilege on purpose. Mounts, netlink, device
-and namespace work all happen inside the worker pod, so atelet itself only
-reads and writes the node's `/var/lib/ate` tree.
+and namespace work all happen inside the worker pod, so atelet runs as root
+with only `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, and `FSETID` (to unpack image
+files owned by other users), and it only reads and writes the node's
+`/var/lib/ate` tree and its own `/var/lib/atelet`.
 
 ## What it does
 
@@ -77,7 +79,7 @@ proved itself to be.
 | AcquireWorkerEpoch / RegisterWorker | A worker process announces itself, its pod IPs, and its capacity |
 | SetWorkerSandboxRuntimes | The worker reports which sandbox runtimes it can run (see below) |
 | MintActorCertificate | `atunnel` gets a `worker-for-actor` certificate for the actor it is serving |
-| GetActorEgressPolicy | `atunnel` reads the actor's egress policy |
+| GetActorEgressPolicy | `atunnel` reads the actor's egress policy (ateapi answers only for an actor assigned to this node) |
 | ReportActorCrashed | The worker saw an actor's sandbox die on its own |
 | RequestActorSuspend | The worker asks the control plane to suspend an actor it hosts |
 
@@ -165,11 +167,18 @@ detach so the actor can resume on any node. Shared snapshots, such as a
 template's golden snapshot, are cached once per node, so concurrent restores
 share one download.
 
+Only atelet frees the snapshots it writes under `/var/lib/ate`, so it runs at
+`system-cluster-critical` priority, which keeps the kubelet from evicting it
+when local snapshots fill the node's disk.
+
 ## Local filesystem layout
 
 atelet and the workers share a host directory, `/var/lib/ate`, mounted at the
 same path in both. Apart from the snapshot directory, this layout is an
-implementation detail.
+implementation detail. atelet also mounts `/var/lib/atelet`, which worker
+pods don't, and keeps state there that a worker must not be able to rewrite,
+such as the boot marker that decides whether to clear its caches after a
+node reboot.
 
 | Path | Contents |
 |---|---|

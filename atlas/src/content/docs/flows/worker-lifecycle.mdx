@@ -95,7 +95,8 @@ again.
 ## How actors get placed and released
 
 Placement adds an `ActorAssignment` under the worker and adds the actor's
-declared limits to the worker's `allocated` resources, and suspend, delete,
+declared limits, plus its runtime's per-actor overhead, to the worker's
+`allocated` resources, and suspend, delete,
 and crash remove it and give them back. The scheduler picks among eligible
 `ACTIVE` workers with room using power-of-two-choices on load, and the bind
 re-checks room under the worker's row lock. We cover the eligibility rules

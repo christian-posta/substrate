@@ -94,15 +94,18 @@ table below lists where each number comes from.
 | Dimension | Source |
 |---|---|
 | `cpu_millicores` | The worker container's CPU limit, projected through the downward API |
-| `memory_bytes` | The worker container's memory limit, likewise |
+| `memory_bytes` | The worker container's memory limit, likewise, less 64 MiB the worker keeps for its own process and in-flight checkpoint writes |
 | `actors` | The worker's actor limit, `--max-actors` (default 1000) |
 
 Without a container limit, the downward API projects the node's allocatable
 CPU or memory instead, so set `spec.template.resources` on the pool to split a
 node into several workers. The control plane tracks `allocated` as the sum of
-the resource limits of the actors assigned to the worker, and an actor whose
-template declares no limits costs only an actor slot. You can see the whole
-fleet with `kubectl ate get workers` and `kubectl ate top workers`.
+what the worker's actors booked, which is each actor's limits plus the
+per-actor overhead its runtime reports (micro-VM workers report 4 MiB plus
+8 MiB per GiB of the actor's memory limit, and gVisor reports none). You can
+see the whole fleet with `kubectl ate get workers` and `kubectl ate top
+workers`, and ateapi exports each worker's capacity and allocation as
+metrics.
 
 ## Sandbox runtimes
 
@@ -158,9 +161,11 @@ all of these conditions.
 5. If the actor's latest snapshot is still local to a node, the worker is on
    that node.
 
-Among eligible workers with room, the scheduler samples two at random and
-takes the less loaded one (the _power of two choices_), where load is the
-higher of actor-slot and CPU/memory utilization. The store re-checks
+Among eligible workers with room, the scheduler keeps only those that can
+restore the most of the snapshot (a worker that can restore memory beats one
+that can't, whatever their load), then samples two at random and takes the
+less loaded one (the _power of two choices_), where load is the higher of
+actor-slot and CPU/memory utilization. The store re-checks
 eligibility and room under the worker's row lock when it binds, so two resumes
 can't both take the last slot.
 
@@ -169,6 +174,11 @@ snapshot is durable in object storage, placement drops that requirement and
 the actor restores without memory state (its rootfs and volumes) on a worker
 of the same class. An actor with no snapshot boots on whichever class its
 selectors pick, and keeps that class from its first checkpoint on.
+
+If no eligible worker has room, `ResumeActor` returns `ResourceExhausted`. If
+the actor is larger than the whole capacity of every eligible worker that
+isn't draining, it returns `FailedPrecondition` instead, because no amount of
+waiting frees enough room on those workers.
 
 ## How a worker is released
 

@@ -24,7 +24,7 @@ the fields each generation carries.
 | `fidelity` | What it holds: `VOLUMES`, `ROOTFS`, or `MEMORY` |
 | `actorTemplateUid` | The template whose sandbox the state was captured under |
 | `locality` | The node that holds the snapshot's files, while it does |
-| `durableSnapshot` | The object-storage copy: a URI and a status, `PENDING` or `COMPLETED` |
+| `durableSnapshot` | The object-storage copy: a URI and a `state`, `PENDING` or `COMPLETED` |
 | `sandboxRuntime` | The sandbox class and runtime version that took it |
 
 When we resume an actor, the resume restores the newest generation that is
@@ -39,7 +39,7 @@ resume behavior follows from which copy is where.
 | Copy | Where | Recorded as |
 |---|---|---|
 | **Node-local** | On the node that took it, under atelet's `/var/lib/ate` directory | `locality = <node>`, and the actor's `assignedNode` |
-| **Durable** | In object storage (GCS or S3) | `durableSnapshot.status = COMPLETED` |
+| **Durable** | In object storage (GCS or S3) | `durableSnapshot.state = COMPLETED` |
 
 So when does each copy show up, and when does the local one go away?
 
@@ -86,8 +86,9 @@ happens in the two cases below.
 
 - after the actor was repointed at a different template, only the volumes are
   restored;
-- if no eligible worker still offers the sandbox runtime that took a memory
-  snapshot, the restore drops to `ROOTFS` rather than fail.
+- if no eligible worker that still offers the sandbox runtime that took a
+  memory snapshot has room, and the snapshot is durable, the restore drops to
+  `ROOTFS` rather than fail.
 
 ## What's on disk
 
@@ -165,7 +166,9 @@ afterwards cannot collect it.
 - `CreateActor` with a tag borrows the snapshot rather than copying it, and
   the actor's first suspend moves it onto its own.
 - `DeleteTag` deletes the copy. Actors still borrowing it can no longer
-  resume, and an atespace that holds tags cannot be deleted.
+  resume, and an atespace that holds tags cannot be deleted. A template's
+  golden tag can't be deleted while the template exists
+  (`FailedPrecondition`); deleting the template removes it.
 
 The template's golden snapshot is a tag too (see
 [Golden snapshot bootstrap](/flows/golden-snapshot/)). Because a tag's

@@ -75,7 +75,8 @@ atespace-scoped resource (ActorTemplate, Actor, Tag) is identified by the tuple
 or carry the resource body itself (e.g. `CreateActorRequest{actor: Actor}`).
 
 The server assigns `uid` and `version`, and updates require them as
-preconditions (deletes accept them optionally), so a stale read or a resource
+preconditions (deletes and the `SuspendActor`, `ResumeActor`, and
+`RevertActor` calls accept them optionally), so a stale read or a resource
 that was deleted and recreated fails with `Aborted` instead of overwriting the
 wrong thing. The [Atespace](/concepts/atespace/) page covers how scoping works.
 
@@ -91,7 +92,7 @@ by resource.
 | Actor | `CreateActor`, `GetActor`, `ListActors`, `UpdateActor`, `DeleteActor` | Created `SUSPENDED`; `UpdateActor` changes `worker_selector`, effective on the next resume; delete works from any state |
 | Actor lifecycle | `ResumeActor`, `SuspendActor`, `RevertActor` | See the workflows below |
 | EgressPolicy | `Get/Create/Update/DeleteActorEgressPolicy` | One `default` policy per actor |
-| Tag | `CreateTag`, `GetTag`, `ListTags`, `UpdateTag`, `DeleteTag` | A tag holds its own copy of an actor's external snapshot |
+| Tag | `CreateTag`, `GetTag`, `ListTags`, `UpdateTag`, `DeleteTag` | A tag holds its own copy of an actor's external snapshot; `DeleteTag` refuses a live template's golden tag |
 | Actor identity | `MintActorJwt`, `MintActorCertificate` | Only the egress gateway may call these; see [Actor identity](/concepts/actor-identity/) |
 | Worker | `ListWorkers`, `GetWorker`, `CreateWorker`, `UpdateWorker`, `DeleteWorker`, `DrainWorker`, `MarkWorkerAvailable`, `MarkWorkerUnavailable`, `ListWorkerActorAssignments` | The write RPCs are driven by atecontroller's worker syncer |
 | AccessPolicy | `Get/Create/UpdateGlobalAccessPolicy`, `Get/Create/Update/DeleteAtespaceAccessPolicy` | Role bindings for authorization |
@@ -99,6 +100,13 @@ by resource.
 List RPCs page with `ListOptions{page_size, page_token}`, and `ListActors` and
 the other atespace-scoped lists take an optional `atespace` (leave it empty to
 list across all atespaces).
+
+Some RPCs and fields are previews. A preview gate stays off until the server
+runs with `--preview=<gate>`, and a request that calls a gated RPC or sets a
+gated field must also send the `Ate-Preview-Allowed: true` header
+(`kubectl ate --preview`), or ateapi rejects it. Lifecycle calls on objects
+that already exist don't need the header, so turning a gate off never strands
+an existing actor.
 
 Actor `status.state` is one of `SUSPENDED`, `RESUMING`, `RUNNING`,
 `SUSPENDING`, `REVERTING`, `DELETING`, or `CRASHED`. Let's look at the three
@@ -125,7 +133,7 @@ behalf of the worker processes it supervises.
 | RPC | Purpose |
 |---|---|
 | `AcquireWorkerEpoch`, `RegisterWorker` | A worker process takes a new epoch at startup and registers its pod IPs and capacity under it |
-| `SetWorkerSandboxRuntimes` | Reports the sandbox runtimes the worker can run; nothing is placed until it does |
+| `SetWorkerSandboxRuntimes` | Reports the sandbox runtimes the worker can run, each with its per-actor overhead; nothing is placed until it does |
 | `RequestActorSuspend` | The worker proposes suspending an idle actor; ateapi runs the normal suspend workflow |
 | `ReportActorSnapshotState` | Records that a background upload finished, or that atelet detached an actor from the node |
 | `ReportActorCrashed` | Moves a `RUNNING` actor whose sandbox died to `CRASHED` and frees its slot |
@@ -182,7 +190,8 @@ and [Suspend actor](/flows/suspend-actor/).
 ## Scheduling and the worker cache
 
 A worker is a multi-actor host, which means it reports a resource capacity and
-each actor assigned to it books its template's CPU and memory limits against
+each actor assigned to it books its template's CPU and memory limits, plus its
+runtime's per-actor overhead, against
 that capacity. Assignments are their own records (`ActorAssignment`), one per
 hosted actor.
 
@@ -193,10 +202,17 @@ relisted every 5 minutes to recover from missed events.
 
 A worker is a candidate when it is `ACTIVE`, has reported its runtimes,
 matches both the template's and the actor's `worker_selector`, runs the sandbox
-class and a runtime the actor's snapshot needs, sits on the required node when
-the latest snapshot is node-local, and has room. Among the candidates the
-scheduler samples two at random and picks the less-loaded one (power of two
-choices).
+class of the actor's snapshot, sits on the required node when the latest
+snapshot is node-local, and has room for the actor's limits plus the per-actor
+overhead its runtime reports. The scheduler keeps only the candidates that can
+restore the most of the snapshot, so a worker that can restore memory always
+beats one that can only restore the rootfs and volumes. Among those it samples
+two at random and picks the less-loaded one (power of two choices).
+
+If no candidate has room, `ResumeActor` returns `ResourceExhausted`. If the
+actor is larger than the whole capacity of every worker that otherwise
+qualifies, it returns `FailedPrecondition` instead, since waiting can't help
+until a larger worker joins.
 
 ## Background reconcilers
 
@@ -242,8 +258,9 @@ resource write and its authorization change commit together. Users get `owner`,
 `editor`, or `viewer` on the global scope or on one atespace through
 AccessPolicies, and `--authz-bootstrap-owners` names principals that are always
 global owners. Substrate's own components (atecontroller, the router, the egress
-gateway, atelet, the API server's sidecar) hold fixed system roles bound to
-their pod certificates, each granting only the calls that component makes.
+gateway, the API server's sidecar) hold fixed system roles bound to their pod
+certificates, each granting only the calls that component makes. atelet holds
+no role, and ateapi authorizes it by node instead.
 
 :::caution[Bootstrap owner in development installs]
 `ate-setup` makes the shared `ate-client` ServiceAccount the default bootstrap

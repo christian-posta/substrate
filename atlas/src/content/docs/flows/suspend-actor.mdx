@@ -14,8 +14,9 @@ client or a higher-level system calls `SuspendActor`
 (`kubectl ate suspend actor`) when it decides an actor is idle. The
 [golden snapshot](/flows/golden-snapshot/) reconciler also calls it to
 capture a template's golden actor. `SuspendActorRequest` names the actor by
-`ObjectRef{atespace, name}` and optionally sets `options.mode`, which picks
-one of the two modes below.
+`ObjectRef{atespace, name}`, can guard the call with the `version` and `uid`
+the caller last read (`Aborted` on a mismatch), and optionally sets
+`options.mode`, which picks one of the two modes below.
 
 | Mode | `SuspendActor` returns | Durable copy at return |
 |---|---|---|
@@ -198,9 +199,11 @@ anyway, since suspend can be called at any moment.
 
 What about a request that shows up while the actor is frozen? The gateway
 calls `ResumeActor` for the actor. While the suspend holds the actor's lease,
-that call returns `Aborted`, and once the actor is `SUSPENDING` it returns
-`FailedPrecondition`. Both are parked and retried (see
-[request parking](/flows/resume-actor/#request-parking)). When the suspend
+that call returns `Aborted`, which the gateway parks and retries (see
+[request parking](/flows/resume-actor/#request-parking)). The suspend holds
+the lease for its whole run, so this is the normal case. Only an actor left
+`SUSPENDING` by a suspend that failed partway returns `FailedPrecondition`,
+which fails the request at once. When the suspend
 finishes, the next attempt resumes the actor (typically in place on the same
 node from its local snapshot), and the request is served late rather than
 failed. If the suspend outlasts the park budget (5 s by default), the client
@@ -209,7 +212,7 @@ gets an error.
 With AgentGateway, a request that hits the stale `421` evicts the cached
 assignment and re-resolves, so it joins the same park-and-resume path. With
 Envoy, the default dataplane, a request that was already routed when the
-actor was deactivated receives the `421` instead.
+actor was deactivated fails instead of being retried.
 
 ## Failure modes
 

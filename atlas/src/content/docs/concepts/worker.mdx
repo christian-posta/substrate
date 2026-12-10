@@ -57,7 +57,8 @@ The actors it hosts are `ActorAssignment` subresources, one per actor, each
 naming the actor and the resources it reserved.
 
 - The worker process reports its capacity, which is CPU and memory from its
-  container limits and an actor count from its actor limit.
+  container limits (less 64 MiB of memory it keeps for itself) and an actor
+  count from its actor limit.
 - atelet computes the sandbox runtimes from the pool's
   [SandboxConfig](/concepts/sandboxconfig/) and the node's CPU, and the worker
   reports them. A memory snapshot can only restore on a worker whose runtime
@@ -67,7 +68,8 @@ naming the actor and the resources it reserved.
 ## Many actors per worker
 
 A worker takes actors until it runs out of actor slots, CPU, or memory, as
-measured against the resource limits each actor's template declares. Each
+measured against the resource limits each actor's template declares, plus
+any per-actor overhead its runtime reports. Each
 actor gets its own sandbox, network namespaces, and cgroup, so co-hosted
 actors are isolated from one another and one actor's crash doesn't affect
 the others. When an actor suspends, its assignment is removed and its

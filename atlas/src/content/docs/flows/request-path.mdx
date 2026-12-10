@@ -80,10 +80,17 @@ differently.
   inside that window goes straight to the worker without calling `ateapi`. If
   the actor has moved in the meantime, `atunnel` on the old worker refuses the
   request with a 421 marked as a stale assignment, and AgentGateway drops the
-  cached entry, resolves again, and retries.
-- Envoy (the default) keeps no cache, and its `ext_proc` callout calls
-  `ResumeActor` on every request. It never routes on stale data, at the cost
-  of one control-plane round trip per request.
+  cached entry, resolves again, and retries up to twice. A request whose body
+  is too large to buffer, or that is still refused after the retries, gets an
+  empty 503.
+- Envoy (the default) keeps no cache unless the `IngressCache` preview gate
+  is on, so its `ext_proc` callout calls `ResumeActor` on every request. It
+  never routes on stale data, at the cost of one control-plane round trip per
+  request. The gate adds a cache with the same 5-second lifetime, kept per
+  Envoy worker thread. Envoy replays a stale hit only when the request had no
+  body and provably never reached the actor, so a request with a body skips
+  the cache unless the client sends `x-ate-no-router-replay: true` and retries
+  for itself.
 
 Either way, concurrent lookups for the same actor share one in-flight
 `ResumeActor`, so a burst of fifty requests at a cold actor produces one
@@ -104,12 +111,20 @@ routable or the park budget runs out.
 | Retry backoff | 100ms, x1.1 | First retry delay and growth factor. |
 
 The router parks only the conditions that can clear by waiting, which are no
-worker with room (`ResourceExhausted`), a transient actor state
-(`FailedPrecondition`), a concurrent operation on the actor (`Aborted`), and a
-control-plane blip (`Unavailable`), and it fails everything else fast. On the
+worker with room (`ResourceExhausted`), a concurrent operation on the actor
+(`Aborted`), and a control-plane blip (`Unavailable`), and it fails everything
+else fast. That includes `FailedPrecondition`, which `ateapi` returns for an
+actor in a state a resume can't start from (such as `CRASHED`) or one larger
+than every eligible worker, since waiting won't change either. On the
 Envoy router these are the `--parked-request-*` flags, and a parked request
 survives a router rollout because the drain waits for it. On AgentGateway
 they're the `requestParking` settings of the `substrateIngress` policy.
+
+The two differ when a single resume attempt outlasts the budget. AgentGateway
+cancels the attempt at the budget and answers 504. Envoy lets the attempt run
+and holds the request up to 4 seconds past the budget, serving it late if the
+resume finishes and otherwise answering a 503 that says the actor is still
+resuming, while later requests join the same resume.
 
 ## Crossing to the worker
 
@@ -122,7 +137,7 @@ as the table below shows.
 
 | Hop | Client presents | Server presents | Verified by |
 |---|---|---|---|
-| Client to router | Envoy: a certificate whose SPIFFE ID is on the allowlist. AgentGateway: nothing. | `servicedns` certificate for `atenet-router.ate-system.svc` | Client checks the router; Envoy checks the client |
+| Client to router | A pod-identity certificate whose SPIFFE ID is on the allowlist | `servicedns` certificate for `atenet-router.ate-system.svc` | Client checks the router; the router checks the client |
 | Router to `ateapi` | Router's pod certificate (`.../sa/atenet-router`) | `ateapi`'s `servicedns` certificate | `ateapi` maps the router to the `ingress_router` role |
 | Router to `atunnel` | Router's pod certificate | Worker Pod's pod certificate | `atunnel` accepts only the router's SPIFFE ID; Envoy also pins the worker's SPIFFE ID, AgentGateway checks only the CA |
 | `atunnel` to actor | - | - | Private per-actor network inside the worker |
@@ -147,16 +162,19 @@ table below shows the mapping for each dataplane.
 |---|---|---|
 | Missing or malformed `ate-target-actor` | 404 | 404 |
 | `NotFound` (no such actor) | 404 | 404 |
-| Park budget spent, still no room | 504 | 503, with the capacity message |
+| Park budget spent, still no room | 503, with the capacity message | 503, with the capacity message |
+| Resume still running when the wait ends | 504 at the park budget; the attempt is canceled | 503 "still resuming, retry" up to 4s later; the resume continues |
 | Parking limit reached | 503 | 503 |
-| `FailedPrecondition`, `Aborted`, `Unavailable` (after retries) | 503 | 503 |
+| `FailedPrecondition` (never parked) | 503 | 503 |
+| `Aborted`, `Unavailable` (after retries) | 503 | 503 |
 | `DeadlineExceeded` | 504 | 504 |
 | `PermissionDenied` | 403 | 403 |
 | `Unauthenticated` | 401 | 401 |
 | Anything else | 500, generic body | 500, generic body |
 
-The Envoy router also rejects a TLS client whose certificate is missing or
-not on its allowlist during the handshake, before any HTTP status exists.
+Both routers refuse a client whose certificate is missing or not on the
+allowlist before any HTTP status exists. Envoy fails the TLS handshake, and
+AgentGateway closes the connection right after it.
 
 ## Tracing
 

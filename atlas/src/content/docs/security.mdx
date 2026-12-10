@@ -161,16 +161,17 @@ without a rule is denied.
 
 | Role | Held by | Allows |
 |---|---|---|
-| `ingress_router` | `atenet-router` | `ResumeActor` on any actor; list actors everywhere |
+| `ingress_router` | `atenet-router` by default, or other gateways ateapi names | `ResumeActor` on any actor; list actors everywhere |
 | `egress_gateway` | `atenet-egress` | Read actors and their egress policies; mint actor JWTs and certificates |
 | `controller` | `ate-controller` | Manage Worker records |
-| `atelet` | atelet | Read actors' egress policies |
+| `api_server_sidecar` | The `ate-api-server` pod's `objectstore-plugin` | Read actors, to scope per-actor storage credentials |
 
 Only `egress_gateway` may mint actor credentials (not even a global owner
-can), since a credential lets its holder act as the actor. Worker-facing RPCs
-(registering a worker, minting `worker-for-actor` credentials, requesting a
-suspend) skip the role model and instead require atelet's pod certificate
-from the right node.
+can), since a credential lets its holder act as the actor. atelet holds no
+role. Worker-facing RPCs (registering a worker, minting `worker-for-actor`
+credentials, requesting a suspend) skip the role model and instead require
+atelet's pod certificate from the right node, and atelet may read an actor's
+egress policy only while that actor is assigned to a worker on its node.
 
 ## Isolation, layer by layer
 
@@ -194,21 +195,32 @@ flowchart TB
 - At the sandbox layer, each actor runs in
   [gVisor](/components/ateworker-gvisor/) (a userspace kernel that intercepts
   its syscalls) or a [micro-VM](/components/ateworker-microvm/) (a guest
-  kernel behind KVM). A snapshot from one class never restores on the other,
-  and Worker Pods aren't privileged (they run with a fixed capability set the
-  sandbox needs).
+  kernel behind KVM). A snapshot from one class never restores on the other.
+  Inside the sandbox a container gets only `AUDIT_WRITE`, `KILL`, and
+  `NET_BIND_SERVICE` by default, and a template can add only from a short
+  allowlist that excludes `SYS_ADMIN`, `MKNOD`, and `NET_RAW`. Worker Pods
+  aren't privileged and get no ServiceAccount token, but they run as root
+  with a fixed capability set that includes `SYS_ADMIN` and `NET_ADMIN`.
 - At the network layer, each actor has its own network namespace, joined to
   the worker over a link-local `/30` (`169.254.17.1` gateway, `169.254.17.2`
-  actor). Every outbound TCP connection is redirected to `atunnel` and leaves
-  through the egress gateway under the actor's `EgressPolicy`, and an actor
-  with no policy has no egress. DNS goes to a relay that answers only names
+  actor). With the `ActorIPv6` preview gate, an actor on a worker with an
+  IPv6 pod address also gets `fd00:169:254::/126`, but the IPv4 link stays.
+  Every outbound TCP connection is redirected to `atunnel` and leaves through
+  the egress gateway under the actor's `EgressPolicy`, and an actor with no
+  policy has no egress. DNS goes to a relay that answers only names
   the policy allows, other UDP and other protocols are dropped, and link-local
-  destinations outside the actor's own `/30` (e.g. cloud metadata servers) are
-  blocked before they reach the gateway.
+  destinations (`169.254.0.0/16`, `fe80::/10`) outside the actor's own link
+  (e.g. cloud metadata servers) are blocked before they reach the gateway. The gateway also refuses to dial
+  loopback, link-local, and metadata addresses after resolving a name, but
+  private addresses such as pod, Service, and node IPs stay reachable under a
+  policy that allows them.
 - On the control plane network, every pod in `ate-system` denies ingress by
   default and NetworkPolicies admit only the flows the system needs. Worker
   Pods are excluded from reaching `ateapi`, and only Worker Pods may reach the
-  egress gateway.
+  egress gateway. Each WorkerPool's own NetworkPolicy admits only the router,
+  and lets Worker Pods connect only to the egress gateway and to DNS, so where
+  the CNI enforces NetworkPolicy a Worker Pod can't open connections to other
+  cluster services directly.
 
 ## The network edges
 
@@ -217,8 +229,8 @@ and the table below compares the parts of each that affect security.
 
 | Edge | AgentGateway | Envoy (default) |
 |---|---|---|
-| Ingress client authentication | None; plaintext ports are served too | mTLS required; SPIFFE ID must be on `--ingress-allowed-spiffe-ids` |
-| Ingress authorization | None per actor | None per actor; the allowlist is all-or-nothing |
+| Ingress client authentication | mTLS required; SPIFFE ID must be on `--ingress-allowed-spiffe-ids`, checked right after the handshake | mTLS required; SPIFFE ID must be on `--ingress-allowed-spiffe-ids`, checked in the handshake |
+| Ingress authorization | None per actor; the allowlist is all-or-nothing | None per actor; the allowlist is all-or-nothing |
 | Router to worker | mTLS; `atunnel` accepts only the router; router checks the CA | mTLS; `atunnel` accepts only the router; router pins the worker's SPIFFE ID |
 | Egress authentication | `worker-for-actor` certificate, then actor must be `RUNNING` or `RESUMING` | Same |
 | Egress authorization | Per-actor `EgressPolicy` on `Host` or SNI; dials the authorized name | Same |
@@ -243,7 +255,10 @@ port the actor dialed) rather than the IP in the tunnel.
 - Interception needs consent from the template. For an `https` rule the
   gateway terminates the actor's TLS with leaves from its own CA, and the
   actor trusts that CA only if its template projects the `egress-mitm.ate.dev`
-  trust bundle.
+  trust bundle. Toward the origin, the gateway verifies certificates against
+  one installation-wide set of roots (its image's public roots, or a ConfigMap
+  bundle that replaces them), so a CA added there is trusted for every
+  hostname and every actor.
 - For logs, the Envoy router's `/statusz` page redacts query strings from the
   requests it records, since they may carry credentials.
 
@@ -266,10 +281,9 @@ port the actor dialed) rather than the IP in the tunnel.
 ## Limits of these boundaries
 
 :::caution[Know these before relying on a boundary]
-- AgentGateway ingress is unauthenticated, so anything that can reach the
-  router can resume and call any actor by name. The Envoy allowlist is
-  all-or-nothing, and neither dataplane checks a caller against a specific
-  actor.
+- The ingress allowlist is all-or-nothing on both dataplanes, so any listed
+  client can resume and call any actor by name, and neither checks a caller
+  against a specific actor.
 - The egress gateway doesn't check the actor UID when it accepts a tunnel.
   The `worker-for-actor` certificate carries the UID, but both gateways
   identify the actor by `(atespace, name)` and check only that it's running or
@@ -282,8 +296,12 @@ port the actor dialed) rather than the IP in the tunnel.
 - The atespace is the only authorization boundary, which means any atespace
   editor can tag an actor, and a tag is a durable copy of its memory and disk
   (including any secrets in them).
-- Every atelet shares one identity, so the `atelet` role can read the egress
-  policy of any actor, including actors on other nodes.
+- A Worker Pod is trusted with the actors it hosts, and its own confinement
+  is still partial. It runs as root with `SYS_ADMIN` and `NET_ADMIN`,
+  unconfined seccomp and AppArmor, and no user namespace of its own, and it
+  mounts the node's `/var/lib/ate` read-write, including the image and
+  sandbox asset caches every worker on the node uses. A sandbox escape into a
+  worker reaches every actor on it and that shared node state.
 - Snapshots aren't verified before restore. The threat model calls for
   checking a snapshot against a trusted digest or signature, which isn't
   implemented, and per-actor snapshot encryption is future work, so snapshot
@@ -296,7 +314,8 @@ port the actor dialed) rather than the IP in the tunnel.
 clients, from actors (the primary untrusted party, which the sandbox, network,
 and tenancy layers above defend against), from nodes, insiders,
 misconfiguration, and detection and response. For each it states a
-mitigating invariant and, where one exists, the current state.
+mitigating invariant and suggested mitigations, and it deliberately doesn't
+track whether they're implemented.
 `docs/security/security.md` keeps a per-principle status (met, in progress, future, out
 of scope). Read both as a map of where the system is headed, and this page as
 what it does now.

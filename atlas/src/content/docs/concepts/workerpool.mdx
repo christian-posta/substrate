@@ -130,10 +130,15 @@ Every pod in the Deployment runs a single container named `worker`. The list
 below covers its privileges, host state, identity, capacity, ports, placement,
 and shutdown.
 
-- The container isn't privileged. It runs as root with a fixed capability set
-  for its sandbox class, and seccomp and AppArmor are unconfined because the
-  sandbox mounts filesystems and pivots root. The micro-VM class adds the
-  capabilities virtiofsd needs.
+- The container isn't privileged, but it runs as root. It drops every default
+  capability and adds back a fixed set for its sandbox class, which a pool
+  can't change. Both classes get `NET_ADMIN`, `SYS_ADMIN`, `SETUID`,
+  `SETGID`, `DAC_OVERRIDE`, `FOWNER`, `CHOWN`, and `SETFCAP`. gVisor adds
+  `NET_RAW` and `IPC_LOCK`, and micro-VM adds `FSETID` and `SETPCAP` for
+  virtiofsd. Privilege escalation is off, and seccomp and AppArmor are
+  unconfined because the sandbox mounts filesystems and pivots root.
+- The pod gets no ServiceAccount token, even when the template names its own
+  `serviceAccountName`, because workers never call the Kubernetes API.
 - The host's `/var/lib/ate` is mounted at the same path as in atelet, so the
   two share sockets, actor directories, and cached binaries.
 - A projected pod certificate identifies the worker to atelet and to the
@@ -141,7 +146,9 @@ and shutdown.
 - The container's own CPU and memory limits are projected into it through the
   downward API.
 - Ports 443 and 8443 carry router-to-atunnel traffic, and 8080 serves
-  `/readyz`, which fails until the worker has registered.
+  `/readyz`, which fails until the worker has registered. The pool's
+  NetworkPolicy admits only the router, on 443 and 8443, and lets the pod
+  connect only to the egress gateway and to DNS.
 - Pods tolerate the `ate.dev/sandboxClass=<class>:NoSchedule` taint, so a
   cluster can reserve nodes per class. Micro-VM pods request one `ate.dev/kvm`
   from atelet's device plugin, which keeps them on KVM-capable nodes, and

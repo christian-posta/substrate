@@ -36,7 +36,7 @@ flowchart LR
 
   WPR -- SSA apply --> DEP["Deployment<br/>(N worker pods)"]
   WPR -- status --> WPS["WorkerPool.status<br/>resolved SandboxConfig"]
-  NPR -- SSA apply --> NP["NetworkPolicy<br/>ingress from atenet-router only"]
+  NPR -- SSA apply --> NP["NetworkPolicy<br/>in: atenet-router · out: egress gateway, DNS"]
   EMT -- writes --> CTB["ClusterTrustBundle"]
   SYNC -- CreateWorker / DrainWorker /<br/>MarkWorkerAvailable / DeleteWorker --> API[ateapi]
 
@@ -49,7 +49,7 @@ table below lists what each of them watches and what it produces.
 | Loop | Watches | Produces |
 |---|---|---|
 | WorkerPool reconciler | `WorkerPool`, its `Deployment`, `SandboxConfig` | The worker Deployment, and `WorkerPool.status` (replicas, resolved SandboxConfig per sandbox class) |
-| NetworkPolicy reconciler | `WorkerPool` | A NetworkPolicy per pool admitting ingress to worker pods only from atenet-router |
+| NetworkPolicy reconciler | `WorkerPool` | A NetworkPolicy per pool that admits ingress to worker pods only from atenet-router on `atunnel`'s ports, and allows egress only to the egress gateway and to DNS on port 53 |
 | SandboxConfig protection | `SandboxConfig`, `WorkerPool` | Removes the protection finalizer from a deleted SandboxConfig once no pool uses it |
 | Egress MITM trust | The `egress-mitm-ca-pool` Secret | A ClusterTrustBundle actors use to trust the egress gateway's intercepting CA |
 | Worker syncer | Worker pods, `WorkerPool` | Worker records in ateapi, kept in step with the pods |
@@ -136,6 +136,11 @@ optimized for request latency on database-backed records. Keeping the
 Kubernetes reconciliation in atecontroller keeps ateapi out of the Kubernetes
 API's hot path. The manager runs without leader election, and the install runs
 a single replica.
+
+By default atecontroller watches WorkerPools and worker pods in every
+namespace. `--watch-namespace` (atelet has the same flag) narrows that to one
+namespace for clusters that grant only namespace-scoped RBAC. It narrows the
+watch, not tenancy, since the API and its database stay shared.
 
 ## Related
 

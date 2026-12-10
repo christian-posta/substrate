@@ -69,7 +69,6 @@ flowchart LR
 | **`atenet-router` pod** | One `agentgateway` container | `envoy` + `atenet router --mode=ingress` |
 | Actor lookup | Native `substrateIngress` policy calls `ateapi` | `ext_proc` on `127.0.0.1:50051` calls `ateapi` |
 | Config | Static ConfigMap | xDS from `atenet` on `127.0.0.1:18000`, built once at startup |
-| Router Service ports | `443` (TLS), `8444` (CONNECT over TLS), `80` (plaintext), `8081` (CONNECT, plaintext) | `443` (TLS, client cert required), `8444` (CONNECT over TLS, client cert required) |
 | **`atenet-egress` pod** | One `agentgateway` container | `envoy` + `atenet router --mode=egress` (`ext_proc`) + `atenet sdsmint` |
 | Interception leaves | Minted by AgentGateway from the MITM CA it mounts | Minted by `sdsmint`; the MITM CA key never enters the Envoy container |
 
@@ -119,10 +118,11 @@ burst of fifty requests at a cold actor costs one resume rather than fifty.
 
 | Behavior | AgentGateway | Envoy (default) |
 |---|---|---|
-| Assignment reuse | Caches each actor's assignment for 5s, and a cache hit skips `ateapi` | No cache, so every request calls `ResumeActor` |
+| Assignment reuse | Caches each actor's assignment for 5s, and a cache hit skips `ateapi` | No cache by default, so every request calls `ResumeActor`; the `IngressCache` preview gate adds a 5s cache per Envoy worker thread |
 | Worker identity check | Verifies `atunnel`'s certificate chains to the pod-identity CA, but not which worker presented it | Pins `atunnel`'s certificate to the exact worker SPIFFE ID the assignment named |
-| Actor moved since lookup | `atunnel` refuses with 421 (stale assignment); AgentGateway drops its cached entry, re-resolves, and retries | Rare without a cache; the request fails and is not retried |
-| Park budget runs out | 504 | 503 with the capacity message |
+| Actor moved since lookup | `atunnel` refuses with 421 (stale assignment); AgentGateway drops its cached entry, re-resolves, and retries up to twice | Rare without a cache, and the request fails without a retry; with `IngressCache`, Envoy evicts the entry and replays a bodiless request that never reached the actor |
+| Park budget runs out with no room | 503 with the capacity message | 503 with the capacity message |
+| Resume outlasts the budget | Attempt canceled; 504 | Resume continues; served late, or 503 "still resuming, retry" up to 4s past the budget |
 
 The worker SPIFFE ID names the pool's ServiceAccount rather than one pod, so
 the per-request guarantee that a request reaches the right actor comes from
@@ -138,29 +138,28 @@ actor moves. Only HTTP(S) works inside the tunnel today (raw TCP doesn't).
 
 ## Ingress client authentication
 
-The two dataplanes differ most on how they authenticate ingress clients. The
-Envoy router (the default) serves TLS listeners only and requires a client
-certificate on both of them. That certificate must chain to
-`--ingress-client-ca-file` (by default the pod-identity CA, which issues
-`spiffe://cluster.local/ns/<namespace>/sa/<serviceaccount>`) and carry a SPIFFE
-ID listed in `--ingress-allowed-spiffe-ids`, and `ate-setup` refuses to install
-the Envoy router without that list. The list is the whole policy, which means
-any listed client may reach any actor.
+Both dataplanes authenticate ingress clients when `ate-setup` installs them.
+The router serves TLS listeners only and requires a client certificate that
+chains to the pod-identity CA, which issues
+`spiffe://cluster.local/ns/<namespace>/sa/<serviceaccount>`, and carries a
+SPIFFE ID listed in `--ingress-allowed-spiffe-ids`. Envoy checks the ID during
+the TLS handshake. AgentGateway checks the chain in the handshake and the ID
+right after it, through a `networkAuthorization` rule, and closes the
+connection before any routing. The list has no default, and with it empty the
+router accepts no traffic. `kubectl ate proxy actor` connects as
+`spiffe://cluster.local/ns/ate-system/sa/atenet-client`, so that ID must be on
+the list for it to work.
 
-AgentGateway doesn't authenticate ingress clients at all. It also serves
-plaintext HTTP and plaintext `CONNECT` alongside TLS, and
-`--ingress-allowed-spiffe-ids` doesn't apply to it.
-
-:::caution[An AgentGateway router is open to anything that can reach it]
-The router's NetworkPolicy admits its ports from any pod, and nothing checks
-who the caller is, so any client that can reach the `atenet-router` Service can
-resume and call any actor by name. Put an authenticating proxy in front, or use
-the Envoy dataplane, when callers are not all trusted.
+:::caution[The allowlist is all-or-nothing]
+The list is the whole ingress policy, so any listed client may resume and call
+any actor by name. Neither dataplane checks a caller against a specific actor.
 :::
 
 Neither dataplane authorizes per actor, and the router's own `ateapi` identity
 holds the `ingress_router` system role, which allows `ResumeActor` on every
-actor (see [Security](/security/#authorization-on-the-control-plane)).
+actor (see [Security](/security/#authorization-on-the-control-plane)). That
+role can name other SPIFFE IDs, such as a custom ingress gateway, and an
+install without `atenet-router` gives it to no one.
 
 ## Egress: the gateway's side
 
@@ -207,12 +206,18 @@ The sequence above shows what the gateway does with each tunnel.
    rules, and TLS is decided at the ClientHello on SNI. With an `https` rule
    the gateway terminates TLS with a leaf it mints, decides each request, and
    re-originates TLS; with a `tls_passthrough` rule it relays the bytes
-   untouched; and with no rule it closes the connection. WebSocket upgrades
-   and nested `CONNECT` are refused, and any other protocol is closed.
+   untouched; and with no rule it closes the connection. A WebSocket handshake
+   over HTTP/1.1 is decided like any other request, and the gateway relays the
+   frames that follow without reading them, so policy and credentials apply
+   only to the handshake. Other HTTP upgrades and nested `CONNECT` get a 403,
+   and any other protocol is closed.
 3. It dials by name, resolving the name the policy authorized and dialing it
    on the port the Actor dialed. The IP in the `CONNECT` never picks the
    destination, so an Actor can't claim an allowed name while dialing some
-   other address.
+   other address. After resolving, it refuses loopback, link-local,
+   unspecified, and cloud metadata addresses, even under a `*` rule or for a
+   public name that points at them. Private addresses such as pod, Service,
+   and node IPs stay reachable under a rule that allows them.
 4. It injects credentials where a rule asks for them. A rule's
    `replaceHeaders` effect swaps a placeholder header for a credential from a
    credential provider, so the secret never enters the sandbox. An entry can
@@ -222,18 +227,29 @@ The sequence above shows what the gateway does with each tunnel.
    origin. Both dataplanes support all of these.
 
 An actor with no `EgressPolicy` gets no egress. DNS doesn't go through the
-gateway either (a relay in the sandbox answers only the names the actor's
-policy allows).
+gateway either. A relay in `atunnel` forwards a well-formed query to the
+worker pod's resolvers only when the name matches a host in the actor's
+policy, and answers every other name with `NXDOMAIN`.
 
 | Behavior | AgentGateway | Envoy (default) |
 |---|---|---|
 | Policy freshness | Fetched from `ateapi` per decision | Cached per actor for 10s (`--egress-policy-cache-ttl`) |
 | Extra `ext_proc` hook | Not available | `--experimental-additional-egress-extproc-service` |
 | Interception CA key | Mounted in the proxy container | Held by the `sdsmint` sidecar, outside Envoy |
+| Refused dial addresses | Loopback, link-local, unspecified, and cloud metadata addresses | The same, plus their NAT64 forms and one more GKE metadata address |
 
 The egress gateway's NetworkPolicy admits only Worker Pods, and its `ateapi`
 identity holds the `egress_gateway` system role, which is the only role that
 may mint actor credentials.
+
+The gateway is also replaceable. `ateapi` hands each actor activation the
+address `atunnel` dials (`--default-egress-gateway-address`), and
+`ate-setup --no-atenet-egress` installs without `atenet-egress`, so you can
+point that address at your own enforcement point. A replacement must verify
+the `worker-for-actor` certificate and refuse traffic it can't tie to a
+running actor, and Worker Pods need an extra NetworkPolicy to reach it.
+Enforcing `EgressPolicy` is up to it, though the DNS relay in `atunnel` still
+filters names by that policy.
 
 ## Graceful shutdown
 

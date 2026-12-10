@@ -97,8 +97,10 @@ assignment. The typical causes are listed below.
 - atelet's `Run`, `Restore`, or `Checkpoint` returned a non-transient error,
   including a `wakeupProbe` that never answered 200. (Transport errors,
   `Unavailable`, and deadline errors are returned for a retry instead.)
-- The worker assigned to a `RESUMING` actor is gone, draining, no longer
-  hosts it, or no longer matches its placement constraints.
+- The worker assigned to a `RESUMING` actor is draining or no longer matches
+  its placement constraints. (If the worker record is gone or no longer holds
+  the actor's assignment, another writer has already moved the actor, and the
+  resume returns `Aborted` instead.)
 - The node holding the actor's only copy of its latest snapshot no longer
   exists.
 - The sandbox exited on its own while `RUNNING`, which the worker reports
@@ -169,7 +171,12 @@ workflow's context is canceled. A second operation on the same actor gets
 `Aborted` ("another operation is in progress for this actor").
 
 On top of the lease, every write carries a version precondition, so a write
-based on a stale read fails rather than overwriting. Together they prevent
+based on a stale read fails rather than overwriting. An actor and its
+worker's `ActorAssignment` are written in one transaction, so an actor names
+a worker exactly when that worker holds its assignment. Callers of
+`SuspendActor`, `ResumeActor`, and `RevertActor` can also pass the `version`
+and `uid` they last read, and the call fails with `Aborted` if the actor has
+changed or was recreated under the same name. Together they prevent
 races like "resume + suspend at the same time" or "delete while a sandbox is
 still live." The node side has its own guard too, since atelet and the
 worker processes serialize the operations they run for each actor UID with

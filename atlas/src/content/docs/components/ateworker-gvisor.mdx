@@ -131,6 +131,12 @@ Each actor gets its own pair of network namespaces, joined by a veth pair.
 | Runtime namespace (gVisor takes over its interfaces) | actor side, `eth0`, `169.254.17.2/30` |
 | Gateway namespace (per actor) | default gateway `169.254.17.1`, DNS relay, atunnel sockets |
 
+With the `ActorIPv6` preview gate, an actor whose worker pod has an IPv6
+address also gets `fd00:169:254::2/126`, with gateway `fd00:169:254::1`, so it
+can dial IPv6 destinations. The IPv4 link stays and still carries ingress,
+DNS, and wakeup probes, so the actor must listen on IPv4 or a dual-stack
+socket.
+
 Every actor uses the same fixed addresses. That's safe because each actor
 lives in its own namespaces, and it keeps a restored actor's network config
 valid on any pod. So why does each actor need two namespaces? gVisor claims
@@ -175,12 +181,17 @@ We cover the details in [atenet](/components/atenet/) and
 
 ## Pod privileges and shutdown
 
-The worker pod isn't privileged. It runs as root with a fixed capability set
-(for runsc's gofer, sandbox setup, and actor networking), with seccomp and
-AppArmor unconfined because runsc mounts and pivots root, and with the host's
-`/var/lib/ate` mounted at the same path as in atelet. On `SIGTERM` the worker
-cancels any in-flight run or restore, lets running checkpoints finish, and
-then stops the remaining containers within the pod's grace period.
+The worker pod isn't privileged, but it runs as root. It drops every default
+capability and adds back `NET_ADMIN`, `SYS_ADMIN`, `SETUID`, `SETGID`,
+`DAC_OVERRIDE`, `FOWNER`, `CHOWN`, `NET_RAW`, `SETFCAP`, and `IPC_LOCK` (for
+runsc's gofer, mounts, actor networking, and fast sandbox teardown), with
+privilege escalation off. Seccomp and AppArmor are unconfined because runsc
+mounts and pivots root. The pod gets no ServiceAccount token, and it mounts
+the host's `/var/lib/ate` at the same path as atelet does.
+
+On `SIGTERM` the worker cancels any in-flight run or restore, lets running
+checkpoints finish, and then stops the remaining containers within the pod's
+grace period.
 
 ## Related
 

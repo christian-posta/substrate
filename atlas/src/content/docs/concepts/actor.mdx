@@ -105,10 +105,12 @@ The scheduler only considers workers that pass each of the checks below.
 - for a memory snapshot, still offer a sandbox runtime that can restore it
   (otherwise the restore falls back to a lower fidelity);
 - sit on the actor's `assignedNode`, while it has one;
-- have room for the template's CPU and memory limits and one more actor.
+- have room for the template's CPU and memory limits (plus its runtime's
+  per-actor overhead) and one more actor.
 
-Among the eligible workers it samples two at random and picks the less loaded
-one ("power of two choices"), which spreads actors across the warm pool.
+Among the eligible workers that can restore the most of the snapshot, it
+samples two at random and picks the less loaded one ("power of two choices"),
+which spreads actors across the warm pool.
 
 ## Related
 

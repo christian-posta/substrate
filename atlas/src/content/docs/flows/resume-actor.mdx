@@ -126,13 +126,16 @@ operation holds it) and steps through the workflow in this order.
    first resume, recording each as an `ExternalVolume`.
 3. Assign a worker. The scheduler filters the fleet for workers that
    match both the template's and the actor's `workerSelector`, run the sandbox
-   class that wrote the snapshot, can still restore its runtime (for a memory
-   snapshot), sit on the actor's `assignedNode` if it has one, and have room
-   for the template's CPU and memory limits plus one more actor. It samples
-   two candidates at random and takes the less loaded. ateapi binds the actor
-   to that worker (a per-worker `ActorAssignment`, admitted against the
-   worker's remaining capacity in the same write), then records the
-   `workerAssignment` and moves the actor to `RESUMING`.
+   class that wrote the snapshot, sit on the actor's `assignedNode` if it has
+   one, and have room for the template's CPU and memory limits (plus the
+   runtime's per-actor overhead) and one more actor. It keeps only the
+   workers that can restore the most of the snapshot, so for a memory
+   snapshot a worker that still runs its runtime always wins over one that
+   can only restore without memory. Among those it samples two at random and
+   takes the less loaded. In one transaction ateapi binds the actor to that
+   worker (a per-worker `ActorAssignment`, admitted against the worker's
+   remaining capacity), records the `workerAssignment`, and moves the actor
+   to `RESUMING`.
 4. Attach external volumes to the chosen node.
 5. Call atelet on that node, with `Restore` if the actor has a snapshot and
    `Run` if it has none.
@@ -299,7 +302,7 @@ runs out. The table below shows how each `ResumeActor` result is handled.
 | `OK` | Route to the worker |
 | `Aborted` (another operation holds the actor) | Retry |
 | `ResourceExhausted` ("no worker has room for the actor") | Park and retry |
-| `FailedPrecondition` (transient actor state) | Park and retry |
+| `FailedPrecondition` (e.g. `CRASHED`, or larger than every worker) | Fail fast: `503` |
 | `Unavailable` (control plane or worker restarting) | Park and retry |
 | `NotFound` | Fail fast: `404` |
 | `PermissionDenied` / `Unauthenticated` | Fail fast: `403` / `401` |
@@ -308,7 +311,7 @@ Both dataplanes share the same defaults, which are a 5 s park budget per
 actor (shared by every request waiting on that actor's resume), at most 1024
 parked requests per router (a full lot sheds with `503`), and a first retry
 after 100 ms growing by 1.1x. With parking disabled (`max = 0`), only
-`Aborted` is retried, within 15 s. See `docs/request-parking.md` for the
+`Aborted` is retried, within 15 s. See `docs/concepts/request-parking.md` for the
 metrics and flags.
 
 ## Where AgentGateway and Envoy differ
@@ -319,19 +322,21 @@ several other places, and the table below lines them up.
 | | AgentGateway | Envoy (default) |
 |---|---|---|
 | Who calls `ResumeActor` | AgentGateway's built-in Substrate ingress policy | The `ext_proc` server in the atenet-router container |
-| Running actors | Cached for 5 s; no ateapi call on a hit | `ResumeActor` on every request |
+| Running actors | Cached for 5 s; no ateapi call on a hit | `ResumeActor` on every request, unless the `IngressCache` preview gate is on |
 | Parking slot | Taken on every cache miss | Taken only once a resume has to retry |
-| Budget runs out | The in-flight attempt is canceled; client gets `504` | The in-flight attempt is allowed to finish and served late if it succeeds; otherwise `503` |
-| No worker has room | `429` | `503` |
-| Stale `421` from `atunnel` | Evict, re-resolve, retry | Returned to the client |
+| Resume outlasts the budget | The in-flight attempt is canceled; client gets `504` | The attempt keeps running; the request is served late if it finishes within 4 s of the budget, otherwise it gets `503` "still resuming, retry" |
+| Stale assignment refused by `atunnel` | Evict, re-resolve, retry up to twice | The request fails; with `IngressCache`, a bodiless request that never reached the actor is replayed |
 | Worker identity check | Chains to the pod-identity CA | Pins the worker's exact SPIFFE ID |
-| Ingress client auth | Not yet enforced | mTLS, with a SPIFFE-ID allowlist |
 
 ## What if there are no free workers?
 
 The scheduler answers immediately, and if no eligible worker has room,
 ateapi returns `ResourceExhausted` ("no worker has room for the actor") and
-the gateway parks the request. (ateapi itself only retries its assignment, up
+the gateway parks the request. If the actor wouldn't fit even on an empty
+eligible worker, ateapi returns `FailedPrecondition` ("the actor is larger
+than every eligible worker") instead. The gateway fails that request with
+`503` at once rather than parking it, since only a larger worker joining can
+clear it. (ateapi itself only retries its assignment, up
 to a dozen times with jittered backoff capped at 250 ms, when it loses a race
 for a worker another resume just filled.)
 

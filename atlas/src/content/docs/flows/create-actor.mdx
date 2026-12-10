@@ -50,7 +50,7 @@ sequenceDiagram
 |---|---|
 | Request shape: DNS-label names, required fields | `InvalidArgument` |
 | The referenced `ActorTemplate` exists | `FailedPrecondition` |
-| An explicit `sourceTag` exists, is `COMPLETED`, and was taken under the **same template UID** | `FailedPrecondition` |
+| The source tag (explicit, or the template's golden tag) exists, is `COMPLETED`, isn't being deleted, and was taken under the **same template UID** | `FailedPrecondition` |
 | An explicit tag's scope allows this atespace (`ATESPACE` tags only seed actors in their own atespace; `PUBLISHED` tags seed actors anywhere) | `FailedPrecondition` |
 | An explicit tag is not used with a template that has `external` volumes | `FailedPrecondition` |
 | The actor's atespace exists | `FailedPrecondition` |
