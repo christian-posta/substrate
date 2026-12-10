@@ -215,7 +215,11 @@ The sequence above shows what the gateway does with each tunnel.
    other address.
 4. It injects credentials where a rule asks for them. A rule's
    `replaceHeaders` effect swaps a placeholder header for a credential from a
-   credential provider, so the secret never enters the sandbox.
+   credential provider, so the secret never enters the sandbox. An entry can
+   instead have the gateway mint an actor JWT through `ateapi`, or exchange
+   that JWT for an external token (RFC 8693). Behind a preview gate, an
+   `https` rule can also have the gateway present a client certificate to the
+   origin. Both dataplanes support all of these.
 
 An actor with no `EgressPolicy` gets no egress. DNS doesn't go through the
 gateway either (a relay in the sandbox answers only the names the actor's
@@ -224,7 +228,6 @@ policy allows).
 | Behavior | AgentGateway | Envoy (default) |
 |---|---|---|
 | Policy freshness | Fetched from `ateapi` per decision | Cached per actor for 10s (`--egress-policy-cache-ttl`) |
-| Actor JWT injection (`actorJwt`) | Not handled by the pinned image; only `credentialUri` entries resolve | Mints the token through `ateapi` |
 | Extra `ext_proc` hook | Not available | `--experimental-additional-egress-extproc-service` |
 | Interception CA key | Mounted in the proxy container | Held by the `sdsmint` sidecar, outside Envoy |
 

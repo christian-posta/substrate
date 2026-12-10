@@ -47,8 +47,8 @@ src/content/docs/
 The atlas describes upstream `main` as of commit `59a58a5fb` (2026-10-25).
 To resync, diff upstream since that commit, update the affected pages, and
 move this marker forward. Verify claims against the code and the checked-in
-install manifests rather than `docs/architecture.md`, which is partly
-aspirational.
+install manifests rather than the prose docs alone, which can lag the code or
+describe intended behavior.
 
 Mermaid renders in the browser, so `npm run build` does not catch a broken
 diagram. Parse every `mermaid` block (for example with `mermaid.parse` under

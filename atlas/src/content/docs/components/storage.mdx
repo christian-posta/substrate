@@ -209,9 +209,17 @@ implementation detail.
 ## External volumes
 
 Actors can also mount per-actor external volumes from a CSI driver (a preview
-feature). ateapi provisions and attaches them through the CSI controller during
-the resume workflow, and deletes them with the actor. Their contents are never
-part of a snapshot, so a revert or resume doesn't rewind them.
+feature behind the `ExternalVolumes` gate). Two cluster-wide records in ateapi
+set this up: a `CsiDriver` gives the network address of a driver's CSI
+controller, and an `ExternalVolumeClass` points at a `CsiDriver` and carries
+the driver's provisioning parameters. An ActorTemplate volume names a class
+and a size.
+
+ateapi provisions the volume through the CSI controller on the actor's first
+resume and records it as an `ExternalVolume` in the actor's atespace. It
+attaches the volume during each resume and deletes the volume and its record
+with the actor. Their contents are never part of a snapshot, so a revert or
+resume doesn't rewind them.
 
 ## Related
 

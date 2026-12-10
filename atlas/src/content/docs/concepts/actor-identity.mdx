@@ -40,7 +40,7 @@ one would let a user impersonate the actor.
 | RPC | Output |
 |---|---|
 | `MintActorJwt` | A JWT with `sub=actor/<atespace>/<name>`, the requested `aud` (at least one required), a lifetime of 5 to 60 minutes, `nbf` back-dated 5 minutes for clock skew, and an `actor.ate.dev` claim holding `atespace`, `actorName`, and `actorUID` |
-| `MintActorCertificate` | An X.509 certificate signed from a CSR, valid one hour, with the SPIFFE URI `spiffe://substrate-actor.local/actor/<atespace>/<name>` and an X.509 extension carrying the atespace, name, and UID. The caller must authenticate with a client certificate, and must name the actor's current UID |
+| `MintActorCertificate` | A client-authentication X.509 certificate signed from a CSR, valid one hour, with the SPIFFE URI `spiffe://substrate-actor.local/actor/<atespace>/<name>`. The caller must name the actor's current UID, or the call fails with `ABORTED` |
 
 The actor must exist but need not be running, since a credential may be needed
 while it boots or resumes.
@@ -57,10 +57,13 @@ To verify a token, a relying party starts from the issuer, which is ateapi's
 set at that issuer, so any relying party that trusts the issuer can verify actor
 JWTs with standard OIDC discovery.
 
-:::note[Certificate minting has no in-tree caller]
-`MintActorCertificate` is implemented and authorized for the egress gateway,
-but no component in the checked-in install calls it. Actor JWT injection is
-the working path for presenting actor identity upstream.
+:::note[Actor certificates are a preview feature]
+The egress gateway calls `MintActorCertificate` when an `https` rule sets
+`tlsEffects.clientCertificate.actorCertificate`, behind the
+`EgressClientCertificates` preview gate, and presents the certificate to the
+origin. It caches one per actor name and UID. When the same rule also injects
+an actor JWT, the token is bound to that certificate. Without the gate, actor
+JWT injection is the path for presenting actor identity upstream.
 :::
 
 ## `worker-for-actor` credentials
@@ -71,7 +74,7 @@ below lists the two RPCs and what each credential is used for.
 
 | RPC | Output | Used for |
 |---|---|---|
-| `MintWorkerActorCertificate` | One-hour certificate, SPIFFE URI `spiffe://substrate-actor.local/worker-for-actor/<atespace>/<name>`, with the actor's UID in the X.509 extension | `atunnel` presents it when it opens the actor's egress tunnel to the egress gateway |
+| `MintWorkerActorCertificate` | One-hour certificate, SPIFFE URI `spiffe://substrate-actor.local/worker-for-actor/<atespace>/<name>`, with the actor's UID in the `WorkerForActorIdentity` X.509 extension | `atunnel` presents it when it opens the actor's egress tunnel to the egress gateway |
 | `MintWorkerActorJwt` | One-hour JWT, `sub=worker-for-actor/<atespace>/<name>`, claims under `worker-for-actor.ate.dev` | atelet hands it to node plugins, such as the object-store plugin, which exchange it for storage credentials scoped to that actor |
 
 ateapi reads the caller's node from atelet's pod certificate and mints only

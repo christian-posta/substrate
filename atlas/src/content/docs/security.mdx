@@ -9,9 +9,9 @@ answers both at several layers that are spread across the other pages in this
 atlas. Let's pull them together here.
 
 :::note[Authoritative sources]
-The project's [`docs/security.md`](https://github.com/agent-substrate/substrate/blob/main/docs/security.md)
+The project's [`docs/security/security.md`](https://github.com/agent-substrate/substrate/blob/main/docs/security/security.md)
 lists the security principles with an implementation status for each, and
-[`docs/threat-model.md`](https://github.com/agent-substrate/substrate/blob/main/docs/threat-model.md)
+[`docs/security/threat-model.md`](https://github.com/agent-substrate/substrate/blob/main/docs/security/threat-model.md)
 catalogs threats and the mitigations it recommends. A recommended mitigation
 isn't necessarily implemented. This page maps the mechanisms that are wired up
 today, and when in doubt, the code wins.
@@ -92,8 +92,9 @@ The private key stays in `atunnel`, outside the sandbox and its snapshots.
 `atunnel` presents this certificate when it opens a `CONNECT` through the
 egress gateway on the actor's behalf, so the gateway can tell which actor a
 connection belongs to, where a pod certificate would only say which worker
-sent it. The certificate carries the actor's UID in an `ActorIdentity` X.509
-extension, but its SPIFFE URI names only `(atespace, name)`.
+sent it. The certificate carries the actor's UID in a
+`WorkerForActorIdentity` X.509 extension, but its SPIFFE URI names only
+`(atespace, name)`.
 
 A JWT counterpart, `MintWorkerActorJwt` (claims under
 `worker-for-actor.ate.dev`), lets atelet's node plugins exchange it for
@@ -112,12 +113,15 @@ document and key set that relying parties verify it with, and
 The actor doesn't hold this token. The egress gateway requests it from
 `ateapi` and swaps it into an outbound request header when the actor's
 `EgressPolicy` asks for an `actorJwt` injection, so the destination learns
-which actor is calling without the token ever entering the sandbox. The Envoy
-egress gateway implements this, while the pinned AgentGateway image resolves
-only stored-secret injections.
+which actor is calling without the token ever entering the sandbox. A rule
+can ask for `tokenExchange` instead, and then the gateway trades the actor JWT
+for a token from an external security token service (RFC 8693) and injects
+that. Both egress dataplanes handle both kinds of injection.
 
-`ateapi` also has a `MintActorCertificate` RPC for an X.509 actor certificate
-(`.../actor/<atespace>/<name>`), but no deployed component calls it.
+`ateapi`'s `MintActorCertificate` RPC issues an X.509 actor certificate
+(`.../actor/<atespace>/<name>`) for a key the egress gateway generates. The
+gateway presents it to an origin when an `https` rule asks for a client
+certificate, a preview feature behind the `EgressClientCertificates` gate.
 
 An actor that needs to know its own name, atespace, or UID can have them
 projected as files with a `systemInfo` volume's `actorMetadata` source. Those
@@ -266,12 +270,15 @@ port the actor dialed) rather than the IP in the tunnel.
   router can resume and call any actor by name. The Envoy allowlist is
   all-or-nothing, and neither dataplane checks a caller against a specific
   actor.
-- The egress gateway doesn't check the actor UID. The `worker-for-actor`
-  certificate carries the UID, but both gateways identify the actor by
-  `(atespace, name)` and check only that it's running or resuming. A
-  still-valid certificate from a deleted incarnation (it lives an hour) would
-  name a recreated actor at the same address, though using it requires the
-  private key held in `atunnel`.
+- The egress gateway doesn't check the actor UID when it accepts a tunnel.
+  The `worker-for-actor` certificate carries the UID, but both gateways
+  identify the actor by `(atespace, name)` and check only that it's running or
+  resuming. A still-valid certificate from a deleted incarnation (it lives an
+  hour) would name a recreated actor at the same address, though using it
+  requires the private key held in `atunnel`. The project's egress guide calls
+  for this check, but neither gateway makes it yet. Only an actor client
+  certificate is tied to the UID: Envoy mints it for the tunnel certificate's
+  UID, and `ateapi` refuses a stale one.
 - The atespace is the only authorization boundary, which means any atespace
   editor can tag an actor, and a tag is a durable copy of its memory and disk
   (including any secrets in them).
@@ -285,12 +292,12 @@ port the actor dialed) rather than the IP in the tunnel.
 
 ## Threats and mitigations
 
-`docs/threat-model.md` enumerates attacks from external networks, from internal
+`docs/security/threat-model.md` enumerates attacks from external networks, from internal
 clients, from actors (the primary untrusted party, which the sandbox, network,
 and tenancy layers above defend against), from nodes, insiders,
 misconfiguration, and detection and response. For each it states a
 mitigating invariant and, where one exists, the current state.
-`docs/security.md` keeps a per-principle status (met, in progress, future, out
+`docs/security/security.md` keeps a per-principle status (met, in progress, future, out
 of scope). Read both as a map of where the system is headed, and this page as
 what it does now.
 

@@ -39,10 +39,11 @@ flowchart LR
   click OBJ "/components/storage/" "Storage"
 ```
 
-Kubernetes only holds the capacity side of the system. `WorkerPool`,
-`SandboxConfig`, and `CSIDriverConfig` are the CRDs, and that's it. Everything
-about the actors themselves (atespaces, ActorTemplates, actors, tags, worker
-records, etc) lives in PostgreSQL behind `ate-api-server`, which also runs the
+Kubernetes only holds the capacity side of the system. `WorkerPool` and
+`SandboxConfig` are the CRDs, and that's it. Everything about the actors
+themselves (atespaces, ActorTemplates, actors, tags, worker records, CSI
+drivers and external volumes, etc) lives in PostgreSQL behind
+`ate-api-server`, which also runs the
 golden-snapshot reconciler. As the diagram above shows, `ate-controller` turns
 WorkerPools into worker Deployments and keeps a worker record in step with every
 worker pod, so the API server always knows what capacity it can hand out.

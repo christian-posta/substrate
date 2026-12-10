@@ -122,7 +122,8 @@ Otherwise it takes the actor's PostgreSQL lease (`Aborted` if another
 operation holds it) and steps through the workflow in this order.
 
 1. Load the actor and its template.
-2. Create pending external volumes (CSI, preview), if the template has any.
+2. Provision the template's external volumes (CSI, preview) on the actor's
+   first resume, recording each as an `ExternalVolume`.
 3. Assign a worker. The scheduler filters the fleet for workers that
    match both the template's and the actor's `workerSelector`, run the sandbox
    class that wrote the snapshot, can still restore its runtime (for a memory

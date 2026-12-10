@@ -138,8 +138,9 @@ sha256-verified.
 - DurableDir volumes get a per-actor directory that the worker mounts and
   snapshots capture.
 - External (CSI) volumes are a preview feature. ate-api-server provisions and
-  attaches them, and atelet calls the driver's node plugin (found through a
-  cluster-scoped `CSIDriverConfig`) to make them available on the node.
+  attaches them, and atelet calls the driver's node plugin on the kubelet's
+  standard socket (`/var/lib/kubelet/plugins/<driverName>/csi.sock`) to make
+  them available on the node.
 - System-info volumes are read-only files that atelet writes on every Run and
   Restore, holding the actor's own name, atespace, or UID, and selected trust
   bundles. Because they're regenerated on every activation, they're correct

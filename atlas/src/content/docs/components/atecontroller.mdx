@@ -8,9 +8,9 @@ infrastructure side of Substrate (the prepared capacity that actors run on) and
 nothing about the actors themselves, and it runs as the `ate-controller`
 Deployment in `ate-system`.
 
-The split follows the resource model, where `WorkerPool`, `SandboxConfig`, and
-`CSIDriverConfig` are Kubernetes CRDs (`ate.dev/v1`) and atespaces, actor
-templates, actors, and tags are records in [ateapi](/components/ateapi/)'s
+The split follows the resource model, where `WorkerPool` and `SandboxConfig`
+are Kubernetes CRDs (`ate.dev/v1`) and atespaces, actor templates, actors,
+tags, and CSI drivers are records in [ateapi](/components/ateapi/)'s
 database. atecontroller reconciles the first group and reports what it sees to
 ateapi, and it never touches an ActorTemplate (ateapi builds golden snapshots
 itself).

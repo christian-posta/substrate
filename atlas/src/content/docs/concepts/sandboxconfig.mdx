@@ -25,19 +25,19 @@ metadata:
     sandboxconfig.ate.dev/is-class-default: "true"
 spec:
   sandboxClass: gvisor            # gvisor (default) | microvm
-  defaultVersion: v5              # the version new sandboxes boot with
+  defaultVersion: v8              # the version new sandboxes boot with
   versions:
-  - name: v5
+  - name: v8
     state: Enabled                # Enabled (default) | Disabled
     assets:                       # map[arch]map[name]AssetFile
       amd64:
         gvisor:
-          url: gs://gvisor/releases/release/20261019.0/x86_64/gvisor.tar.zstd
-          sha256: 8637abfb...     # lower-case hex, 64 chars
+          url: gs://gvisor/releases/nightly/2026-12-02/x86_64/gvisor.tar.zstd
+          sha256: e4bb7913...     # lower-case hex, 64 chars
       arm64:
         gvisor:
-          url: gs://gvisor/releases/release/20261019.0/aarch64/gvisor.tar.zstd
-          sha256: 88556c21...
+          url: gs://gvisor/releases/nightly/2026-12-02/aarch64/gvisor.tar.zstd
+          sha256: 54c43572...
 ```
 
 The spec has three fields, and each version carries its own assets.
